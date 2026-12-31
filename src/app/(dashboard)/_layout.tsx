@@ -2,17 +2,24 @@ import UserMenu from "@/components/UserMenu";
 import { AppResumeContext } from "@/hooks/useAppResume";
 import { CustomerInfoContext } from "@/hooks/useCustomerInfo";
 import { DeliveryDriversProvider } from "@/hooks/useDeliveryDrivers";
+import { OrdersContext } from "@/hooks/useOrders";
 import { registerForPushNotifications } from "@/lib/notifications/registerForPushNotifications";
 import { getDeliveryCustomerInfo } from "@/lib/queries/customer-info-queries";
 import { getDeliveryDrivers, getDriverIdForUser } from "@/lib/queries/get-delivery-drivers-queries";
+import { getActiveOrders } from "@/lib/queries/get-order-queries";
 import {
   createHandleDelete as createHandleCustomerInfoDelete,
   createHandleInsert as createHandleCustomerInfoInsert,
   createHandleUpdate as createHandleCustomerInfoUpdate,
 } from "@/lib/realtime-handlers/customerInfoRealtimeHandlers";
 import { createHandleInsert, createHandleUpdate } from "@/lib/realtime-handlers/driverRealtimeHandler";
+import {
+  createHandleDelete as createHandleOrderDelete,
+  createHandleInsert as createHandleOrderInsert,
+  createHandleUpdate as createHandleOrderUpdate,
+} from "@/lib/realtime-handlers/orderRealtimeHandlers";
 import { supabase } from "@/lib/supabase/supabase";
-import { CustomerInfo, CustomerInfoRow, Driver } from "@/lib/types";
+import { CustomerInfo, CustomerInfoRow, Driver, Order, OrderRow } from "@/lib/types";
 import { COLORS } from "@/styles/StyleTokens";
 import { Tabs } from "expo-router";
 import { Navigation, ReceiptText, Truck } from "lucide-react-native";
@@ -35,6 +42,7 @@ function Header({ displayName }: { displayName: string }) {
 export default function DashboardLayout() {
   const [displayName, setDisplayName] = useState("");
   const [drivers, setDrivers] = useState<Driver[]>([]);
+  const [orders, setOrders] = useState<Order[]>([]);
   const [customerInfo, setCustomerInfo] = useState<CustomerInfo[]>([]);
   const [currentDriverId, setCurrentDriverId] = useState<string | null>(null);
   const [resumeSignal, setResumeSignal] = useState(0);
@@ -105,6 +113,38 @@ export default function DashboardLayout() {
       };
   }, []);
 
+  // initial fetch of all active orders (with their order items)
+  useEffect(() => {
+    async function loadOrders() {
+      const orderData = await getActiveOrders();
+      setOrders(orderData);
+    }
+    loadOrders();
+  }, [resumeSignal]);
+
+  // realtime listeners to keep orders live (order_items live updates stay in OrdersBoard)
+  // - INSERT on orders: new orders that have been submitted
+  // - UPDATE on orders: order status and additional info changes, drops orders that are no longer active
+  // - DELETE on orders: cancelled orders
+  useEffect(() => {
+    const handleInsert = createHandleOrderInsert(setOrders);
+    const handleUpdate = createHandleOrderUpdate(setOrders);
+    const handleDelete = createHandleOrderDelete(setOrders);
+
+    const channel = supabase
+      .channel("orders_changes")
+      .on<OrderRow>("postgres_changes", { event: "INSERT", schema: "public", table: "orders" }, (payload) => {
+        void handleInsert(payload);
+      })
+      .on<OrderRow>("postgres_changes", { event: "UPDATE", schema: "public", table: "orders" }, handleUpdate)
+      .on<OrderRow>("postgres_changes", { event: "DELETE", schema: "public", table: "orders" }, handleDelete)
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, []);
+
   // initial fetch of customer info for all delivery orders
   useEffect(() => {
     async function loadCustomerInfo() {
@@ -155,34 +195,36 @@ export default function DashboardLayout() {
 
    return (
     <AppResumeContext.Provider value={resumeSignal}>
-      <CustomerInfoContext.Provider value={{ customerInfo, setCustomerInfo, currentDriverId }}>
-        <DeliveryDriversProvider initialDrivers={drivers}>
-          <Tabs
-            screenOptions={{
-              header: () => <Header displayName={displayName} />,
-              tabBarActiveTintColor: COLORS.new,
-              tabBarInactiveTintColor: COLORS.inkFaint,
-              tabBarStyle: {
-                borderTopWidth: 1,
-                borderTopColor: COLORS.bgPanelEdge,
-                backgroundColor: COLORS.bgPanel,
-                height: 67 + insets.bottom,
-                paddingBottom: insets.bottom,
-                paddingTop: 8
-              },
-              tabBarLabelStyle: {
-                fontSize: 11,
-                fontWeight: "700",
-                textTransform: "uppercase",
-              },
-            }}
-          >
-            <Tabs.Screen name="index" options={{ title: "Orders", tabBarIcon: ({ color }) => <ReceiptText size={18} color={color} />, }}/>
-            <Tabs.Screen name= "delivery" options={{ title: "Delivery", tabBarIcon: ({ color }) => <Navigation size={18} color={color}/>, }} />
-            <Tabs.Screen name="drivers" options={{ title: "Drivers", tabBarIcon: ({ color }) => <Truck size={18} color={color} />, }}/>
-          </Tabs>
-        </DeliveryDriversProvider>
-      </CustomerInfoContext.Provider>
+      <OrdersContext.Provider value={{ orders, setOrders }}>
+        <CustomerInfoContext.Provider value={{ customerInfo, setCustomerInfo, currentDriverId }}>
+          <DeliveryDriversProvider initialDrivers={drivers}>
+            <Tabs
+              screenOptions={{
+                header: () => <Header displayName={displayName} />,
+                tabBarActiveTintColor: COLORS.new,
+                tabBarInactiveTintColor: COLORS.inkFaint,
+                tabBarStyle: {
+                  borderTopWidth: 1,
+                  borderTopColor: COLORS.bgPanelEdge,
+                  backgroundColor: COLORS.bgPanel,
+                  height: 67 + insets.bottom,
+                  paddingBottom: insets.bottom,
+                  paddingTop: 8
+                },
+                tabBarLabelStyle: {
+                  fontSize: 11,
+                  fontWeight: "700",
+                  textTransform: "uppercase",
+                },
+              }}
+            >
+              <Tabs.Screen name="index" options={{ title: "Orders", tabBarIcon: ({ color }) => <ReceiptText size={18} color={color} />, }}/>
+              <Tabs.Screen name= "delivery" options={{ title: "Delivery", tabBarIcon: ({ color }) => <Navigation size={18} color={color}/>, }} />
+              <Tabs.Screen name="drivers" options={{ title: "Drivers", tabBarIcon: ({ color }) => <Truck size={18} color={color} />, }}/>
+            </Tabs>
+          </DeliveryDriversProvider>
+        </CustomerInfoContext.Provider>
+      </OrdersContext.Provider>
     </AppResumeContext.Provider>
   );
 }
